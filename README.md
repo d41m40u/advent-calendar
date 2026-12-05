@@ -12,14 +12,15 @@ The whole calendar is defined in **one JSON file**. You don't need to write code
 ## Features
 
 - **Any dates, any length.** 24 days of December, 12 nights of Christmas, a 31-day October countdown, or a single surprise door. Ranges can cross months.
-- **Doors unlock by date** at local midnight in the visitor's time zone. Locked doors show when they open.
+- **Doors unlock by date** at midnight in the server's time zone (`TZ`). Locked doors show when they open.
+- **No spoilers.** Entries for unopened days never leave the server, so peeking at the page source or the JSON doesn't give anything away. A built-in check also warns when your text mentions a later day. See [No spoilers](#no-spoilers).
 - **One JSON file** sets the title, wording, colors, door order and every entry. Edits show up on the next page refresh, with no restart needed.
 - **Pictures for every door:** 24 built-in festive drawings, any emoji, or your own image URLs. A photo can also be shown on each entry's card.
 - **Track what's done** ("Mark as made", "Mark as watched", and so on). Progress is kept per browser, or optionally shared on the server.
 - **Theming:** background, text, accent and door colors are all configurable.
 - **Works on phones.** The grid narrows from 6 columns to 4 to 3. Keyboard navigation works, and reduced-motion settings are respected.
 - **Tiny footprint:** one Python file using only the standard library, plus one HTML file. The image is about 50 MB, there are no runtime dependencies, and it runs as a non-root user.
-- **Preview mode:** open `/#preview` to unlock every door while you build the calendar.
+- **Preview mode:** open `/#preview` to unlock every door while you build the calendar. Turn it off with `"allowPreview": false` if visitors shouldn't be able to peek.
 
 | Detail card | On a phone | Re-themed |
 |---|---|---|
@@ -44,9 +45,9 @@ Open **http://localhost:8080**. You'll see the bundled sample calendar, which is
    cp config/example.json config/my-calendar.json
    ```
 2. Edit `config/my-calendar.json`. At minimum, change `id`, `title`, `startDate`, `days` and `entries`.
-3. Point the app at your file and start it:
+3. Point the app at your file, set your [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) so doors open at your midnight, and start it:
    ```sh
-   echo "CALENDAR_FILE=my-calendar.json" > .env
+   printf 'CALENDAR_FILE=my-calendar.json\nTZ=America/New_York\n' > .env
    docker compose up -d
    ```
 4. Open `http://localhost:8080/#preview` to check every door before the first one opens. Open `#preview` again to turn preview off.
@@ -86,12 +87,12 @@ Only `title`, `startDate`, `days` and `entries` are required.
 | `days` | — | Number of doors, 1–366. |
 | `order` | `"sequential"` | Door layout in the grid: `"sequential"`, `"shuffled"` (a stable shuffle based on `id`, so it's the same on every visit), or an explicit list such as `[7, 19, 2, …]` with every day exactly once. |
 | `progress` | `"browser"` | Where "done" marks are stored. See [Progress modes](#progress-modes). |
-| `allowPreview` | `true` | Whether `#preview` can unlock all doors. Set it to `false` if you'd rather visitors couldn't peek. |
+| `allowPreview` | `true` | Whether `#preview` can unlock all doors. Anyone who knows about it can use it, so set it to `false` once the calendar goes live if visitors shouldn't be able to peek. |
 | `locale` | visitor's browser | Language for dates, e.g. `"en-US"`, `"en-GB"`, `"de-DE"`. |
 | `labels` | see below | All wording on the page. |
 | `theme` | dark pine and brass | Colors. See [Theming](#theming). |
-| `panel` | none | An info box under the grid: `{ "heading": "Gather these first", "items": ["…", "…"] }`. Handy for supply or shopping lists. |
-| `footer` | none | Small print at the bottom of the page. |
+| `panel` | none | An info box under the grid: `{ "heading": "Gather these first", "items": ["…", "…"] }`. Handy for supply or shopping lists. Visible from day one, so don't tie items to future days. |
+| `footer` | none | Small print at the bottom of the page. Also visible from day one. |
 | `entries` | — | One object per day, in day order. |
 
 ### Entry fields
@@ -186,6 +187,19 @@ Anything else up to 8 characters is shown as text, which is meant for emoji (`"�
 
 "New" badges always stay per-browser. In server mode, if the API can't be reached, the page falls back to the browser and shows a notice.
 
+## No spoilers
+
+The calendar is built so a door can't be opened early:
+
+- **The server decides what's open.** It works out today's date in its `TZ` time zone and replaces every entry for an unopened day with `{"locked": true}` before sending the config. Titles, links, photos and notes for future days never reach the browser, so changing your computer's clock, reading the page source or fetching `/calendar.json` directly reveals nothing.
+- **Pages left open keep up.** The page checks back every 10 minutes and whenever its tab comes back into view, so new doors appear after midnight without a reload.
+- **Preview is the only intentional peek.** `/#preview` asks the server for the full config. It's handy while you build a calendar. Set `"allowPreview": false` and the server refuses, even if someone requests `/calendar.json?preview=1` by hand.
+- **A spoiler check runs on your text.** At startup (in `docker compose logs`) and on `/healthz`, the server warns about:
+  - an entry that mentions a *later* day, such as "Same designer as Day 9" on Day 3. Mentioning an *earlier* day, such as "next to Day 3's mittens" on Day 9, is fine.
+  - any "Day N" in the `subtitle`, `footer` or `panel`, which everyone sees from the first day.
+
+  It only looks for "Day N". It can't tell that "ending with Silent Night on Christmas Eve" gives away Day 24, so read your always-visible text with that in mind.
+
 ## Running more than one calendar
 
 Each container serves one calendar. To run several:
@@ -222,6 +236,7 @@ services:
 | `CONFIG_DIR` | `/config` | Where calendar files are read from |
 | `DATA_DIR` | `/data` | Where server-mode progress is written |
 | `PORT` | `8080` | Port inside the container |
+| `TZ` | `UTC` | Time zone for opening doors at midnight, e.g. `America/Chicago` or `Europe/London`. Set it in `.env`. |
 | `HOST_PORT` | `8080` | Port published on the host by `docker-compose.yml`. Set it in a `.env` file next to the compose file, e.g. `HOST_PORT=8090`. If you change it, point your reverse proxy at the new port. |
 
 ### Volumes
@@ -250,7 +265,7 @@ location /advent/ {
 
 ### Health check
 
-`GET /healthz` returns `{"ok": true}`, or the list of config errors with HTTP 500. The Docker image has a `HEALTHCHECK` built in, so `docker ps` shows `healthy`. Uptime monitors such as Uptime Kuma can poll the same URL.
+`GET /healthz` returns `{"ok": true}` along with any spoiler `warnings`, the `timezone`, `today` and how many doors are open (`openedThrough`). If the config is invalid, it returns the list of errors with HTTP 500. The Docker image has a `HEALTHCHECK` built in, so `docker ps` shows `healthy`. Uptime monitors such as Uptime Kuma can poll the same URL.
 
 ### Security and privacy
 
@@ -266,7 +281,7 @@ The app is built for a home network. It runs on Python's built-in `http.server`,
 4. **Keep it patched.** Rebuild now and then (see [Updating](#updating)) to pick up a newer Python base image.
 
 Better still, use a private network such as Tailscale or WireGuard instead. Then nothing is exposed at all.
-- **The progress API only accepts** `{"day": <1..days>, "done": <bool>}` with a body of 1 KB or less. Writes are atomic.
+- **The progress API only accepts** `{"day": <n>, "done": <bool>}` for a day that's already open, with a body of 1 KB or less. Writes are atomic.
 - **Text from the config is HTML-escaped,** and only `http(s)` URLs are accepted for links and images.
 - **Third-party requests:** the page loads fonts from Google Fonts, plus any image URLs you put in the config. Images load with `no-referrer`. There are no analytics or trackers.
 
@@ -284,10 +299,11 @@ Your files in `config/` and `data/` aren't touched. If you've changed the bundle
 | Method and path | Description |
 |---|---|
 | `GET /` | The calendar page |
-| `GET /calendar.json` | The active config, or `{"errors": [...]}` if it's invalid |
-| `GET /healthz` | Health and config validation |
+| `GET /calendar.json` | The active config, with unopened entries replaced by `{"locked": true}` and `openedThrough` and `today` added. Returns `{"errors": [...]}` if it's invalid. |
+| `GET /calendar.json?preview=1` | The full config, every entry included. Redacted as usual if `allowPreview` is `false`. |
+| `GET /healthz` | Health, config validation and spoiler warnings |
 | `GET /api/progress` | `{"finished": [1, 5, ...]}`, server mode only (404 otherwise) |
-| `PUT /api/progress` | Body `{"day": 5, "done": true}`. Returns the updated list. Server mode only. |
+| `PUT /api/progress` | Body `{"day": 5, "done": true}`. Returns the updated list. Server mode only, and only for days that are open. |
 
 ## Development
 

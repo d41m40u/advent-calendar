@@ -9,6 +9,8 @@ services:
     environment:
       # Which file in ./config to serve. Copy example.json, edit it, and point this at it.
       CALENDAR_FILE: ${CALENDAR_FILE:-calendar.json}
+      # Doors open at midnight in this time zone. Set it to yours in .env (e.g. TZ=America/Chicago).
+      TZ: ${TZ:-UTC}
     volumes:
       - ./config:/config:ro
       - ./data:/data

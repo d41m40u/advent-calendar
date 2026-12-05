@@ -298,8 +298,13 @@ body.show-detail .detail { display: grid; }
 
   // ---------- Dates ----------
   function openDate(n) { return new Date(START.getFullYear(), START.getMonth(), START.getDate() + n - 1); }
-  function startOfToday() { var d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
-  function isOpen(n) { return preview || new Date() >= openDate(n); }
+  // "Today" and which doors are open come from the server, which never sends unopened entries.
+  function startOfToday() { return TODAY; }
+  function isOpen(n) {
+    var e = cfg.entries[n - 1];
+    return !!e && !e.locked && (preview || n <= cfg.openedThrough);
+  }
+  function parseDay(s) { var p = String(s).split("-").map(Number); return new Date(p[0], p[1] - 1, p[2]); }
   function fmt(d) { return new Intl.DateTimeFormat(LOCALE, { weekday: "short", month: "short", day: "numeric" }).format(d); }
   function autoSubtitle() {
     var a = openDate(1), b = openDate(N);
@@ -312,7 +317,10 @@ body.show-detail .detail { display: grid; }
   // ---------- Storage + progress ----------
   function load(key) { try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (e) { return {}; } }
   function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
-  var preview = false, visited = {}, finished = {}, mode = "browser", syncFailed = false, KEY;
+  var preview = false, visited = {}, finished = {}, mode = "browser", syncFailed = false, KEY, TODAY;
+  var PREVIEW_KEY = "adv-preview";
+  var wantPreview = false;
+  try { wantPreview = sessionStorage.getItem(PREVIEW_KEY) === "1"; } catch (e) {}
 
   function syncFail() { syncFailed = true; mode = "browser"; finished = load(KEY + "-finished"); }
 
@@ -467,9 +475,12 @@ body.show-detail .detail { display: grid; }
   // ---------- Routing ----------
   function route() {
     var h = location.hash.replace("#", "");
-    if (h === "preview" && cfg.allowPreview !== false) {
-      preview = !preview;
-      try { sessionStorage.setItem(KEY + "-preview", preview ? "1" : "0"); } catch (e) {}
+    if (h === "preview") {
+      if (cfg.allowPreview !== false) {
+        wantPreview = !preview;
+        try { sessionStorage.setItem(PREVIEW_KEY, wantPreview ? "1" : "0"); } catch (e) {}
+        refresh(true);
+      }
       location.hash = "";
       return;
     }
@@ -482,18 +493,38 @@ body.show-detail .detail { display: grid; }
   }
 
   // ---------- Boot ----------
-  function start(c) {
-    if (c.errors) { showError(c.errors); return; }
+  function fetchConfig() {
+    return fetch("calendar.json" + (wantPreview ? "?preview=1" : ""), { cache: "no-store" })
+      .then(function (r) { return r.json(); });
+  }
+
+  function setConfig(c) {
     cfg = c;
     N = cfg.days;
-    var p = String(cfg.startDate).split("-").map(Number);
-    START = new Date(p[0], p[1] - 1, p[2]);
+    START = parseDay(cfg.startDate);
+    TODAY = parseDay(cfg.today);
+    preview = wantPreview && cfg.allowPreview !== false;
+  }
+
+  // Re-fetch the config so doors open at midnight on a page left open, and to switch preview.
+  // Re-renders only when something visible changed (or when forced).
+  function refresh(force) {
+    return fetchConfig().then(function (c) {
+      if (c.errors) return;
+      var changed = force || c.today !== cfg.today || c.openedThrough !== cfg.openedThrough;
+      setConfig(c);
+      if (changed) route();
+    }).catch(function () {});
+  }
+
+  function start(c) {
+    if (c.errors) { showError(c.errors); return; }
+    setConfig(c);
     LOCALE = cfg.locale || undefined;
     L = Object.assign({}, DEFAULT_LABELS, cfg.labels || {});
     KEY = "adv-" + (cfg.id || "calendar");
     ORDER = buildOrder();
     applyTheme(cfg.theme);
-    if (cfg.allowPreview !== false) { try { preview = sessionStorage.getItem(KEY + "-preview") === "1"; } catch (e) {} }
 
     document.title = cfg.title;
     $("title").textContent = cfg.title;
@@ -509,11 +540,12 @@ body.show-detail .detail { display: grid; }
     initProgress().then(function () {
       window.addEventListener("hashchange", route);
       route();
+      setInterval(function () { refresh(false); }, 10 * 60 * 1000);
+      document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(false); });
     });
   }
 
-  fetch("calendar.json", { cache: "no-store" })
-    .then(function (r) { return r.json(); })
+  fetchConfig()
     .then(start)
     .catch(function (e) { showError(["Couldn't load calendar.json (" + e.message + ")"]); });
 })();
