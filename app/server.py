@@ -12,9 +12,11 @@ import re
 import sys
 import tempfile
 import threading
-from datetime import date
+from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PUBLIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config")
@@ -23,6 +25,16 @@ CALENDAR_FILE = os.environ.get("CALENDAR_FILE", "calendar.json")
 PORT = int(os.environ.get("PORT", "8080"))
 MAX_BODY = 1024
 LOCK = threading.Lock()
+
+# Doors open at midnight in this time zone (the server decides, so no visitor can
+# see a door early by changing their clock or reading the JSON).
+try:
+    TZ = ZoneInfo(os.environ.get("TZ") or "UTC")
+except (ZoneInfoNotFoundError, ValueError):
+    print(f'Unknown TZ "{os.environ.get("TZ")}", using UTC', file=sys.stderr)
+    TZ = ZoneInfo("UTC")
+
+DAY_REF = re.compile(r"\bday\s*(\d{1,3})\b", re.I)
 
 
 def log(msg):
@@ -71,6 +83,54 @@ def validate(cfg):
     if "id" in cfg and not re.match(r"^[A-Za-z0-9_-]{1,64}$", str(cfg["id"])):
         errs.append('"id" may only contain letters, numbers, - and _')
     return errs
+
+
+def today():
+    return datetime.now(TZ).date()
+
+
+def opened_through(cfg):
+    """How many doors are open today (0 before the start date, at most cfg["days"])."""
+    n = (today() - date.fromisoformat(cfg["startDate"])).days + 1
+    return max(0, min(n, cfg["days"]))
+
+
+def public_config(cfg, preview=False):
+    """The config as visitors get it: entries for unopened days are replaced by a stub."""
+    out = dict(cfg)
+    n = opened_through(cfg)
+    if not (preview and cfg.get("allowPreview", True) is not False):
+        out["entries"] = [e if i <= n else {"locked": True} for i, e in enumerate(cfg["entries"], 1)]
+    out["openedThrough"] = n
+    out["today"] = today().isoformat()
+    return out
+
+
+def entry_texts(e):
+    yield from (e.get(k) for k in ("title", "by", "blurb", "linkText"))
+    yield from (e.get("notes") or [])
+    for k, v in (e.get("facts") or {}).items():
+        yield k
+        yield v
+
+
+def spoiler_warnings(cfg):
+    """Text that mentions a later day, or any day in text that's always visible."""
+    warns = []
+    for i, e in enumerate(cfg.get("entries") or [], 1):
+        if not isinstance(e, dict):
+            continue
+        for t in entry_texts(e):
+            for m in DAY_REF.finditer(str(t or "")):
+                if int(m.group(1)) > i:
+                    warns.append(f'possible spoiler: entry {i} mentions "{m.group(0)}", a later day')
+    panel = cfg.get("panel") or {}
+    always = [("subtitle", cfg.get("subtitle")), ("footer", cfg.get("footer")), ("panel heading", panel.get("heading"))]
+    always += [("panel item", it) for it in panel.get("items") or []]
+    for where, t in always:
+        for m in DAY_REF.finditer(str(t or "")):
+            warns.append(f'possible spoiler: the {where} mentions "{m.group(0)}" and is visible before that day opens')
+    return warns
 
 
 def cal_id(cfg):
@@ -137,11 +197,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(HTTPStatus.INTERNAL_SERVER_ERROR, {"errors": errs})
             if errs:
                 return self.send(HTTPStatus.OK, {"errors": errs})
-            return self.send(HTTPStatus.OK, cfg)
+            query = parse_qs(self.path.split("?", 1)[1].split("#", 1)[0]) if "?" in self.path else {}
+            return self.send(HTTPStatus.OK, public_config(cfg, preview=query.get("preview") == ["1"]))
         if p == "/healthz":
             cfg, errs = load_config()
-            return self.send(HTTPStatus.OK if not errs else HTTPStatus.INTERNAL_SERVER_ERROR,
-                             {"ok": not errs, "errors": errs})
+            body = {"ok": not errs, "errors": errs}
+            if cfg is not None and not errs:
+                body.update(warnings=spoiler_warnings(cfg), openedThrough=opened_through(cfg),
+                            today=today().isoformat(), timezone=str(TZ))
+            return self.send(HTTPStatus.OK if not errs else HTTPStatus.INTERNAL_SERVER_ERROR, body)
         if p == "/api/progress":
             cfg = self.server_cfg()
             if cfg is None:
@@ -170,6 +234,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(HTTPStatus.BAD_REQUEST, {"error": 'expected {"day": <int>, "done": <bool>}'})
         if not 1 <= day <= cfg["days"]:
             return self.send(HTTPStatus.BAD_REQUEST, {"error": f"day must be 1..{cfg['days']}"})
+        if day > opened_through(cfg):
+            return self.send(HTTPStatus.BAD_REQUEST, {"error": f"day {day} isn't open yet"})
         with LOCK:
             finished = set(read_progress(cfg))
             (finished.add if done else finished.discard)(day)
@@ -196,7 +262,10 @@ def main():
             log("  - " + e)
     else:
         log(f'Loaded "{cfg["title"]}": {cfg["days"]} days from {cfg["startDate"]}, '
-            f'progress={cfg.get("progress", "browser")}')
+            f'progress={cfg.get("progress", "browser")}, timezone={TZ}, '
+            f'{opened_through(cfg)} door(s) open today ({today()})')
+        for w in spoiler_warnings(cfg):
+            log("  WARNING " + w)
     log(f"Listening on :{PORT}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
