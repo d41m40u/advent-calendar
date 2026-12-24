@@ -174,7 +174,7 @@ Any CSS color works: hex, `rgb()`, or names like `"darkgreen"`. Invalid values a
 
 Hand-drawn SVGs that follow your theme colors:
 
-`gift-card` `bauble` `mitten` `peppermint` `mug` `ear-warmer` `santa-hat` `tree` `beanie` `stocking` `gingerbread` `gingerbread-house` `snowman` `coaster` `poinsettia` `sweater` `bulb` `snowflake` `cone-tree` `santa` `wreath` `reindeer` `candy-cane` `star`
+`gift-card` `bauble` `mitten` `peppermint` `mug` `ear-warmer` `santa-hat` `tree` `beanie` `bell` `stocking` `gingerbread` `gingerbread-house` `snowman` `coaster` `poinsettia` `sweater` `bulb` `snowflake` `cone-tree` `santa` `wreath` `reindeer` `candy-cane` `star`
 
 Anything else up to 8 characters is shown as text, which is meant for emoji (`"🎃"`). Values starting with `http(s)://` are loaded as images.
 
